@@ -29,6 +29,27 @@ function safeInteger(value: string, min: number, max: number): number {
   return parsed;
 }
 
+async function body(request: IncomingMessage): Promise<unknown> {
+  const media = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+  if (media !== "application/json" || request.headers["content-encoding"]) {
+    throw new RequestError(415, "media_type", "请提交未压缩的 application/json");
+  }
+  const limit = 64 * 1024;
+  const buffers: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const data = Buffer.from(chunk as Buffer);
+    size += data.length;
+    if (size > limit) throw new RequestError(413, "request_size", "申请内容超过允许容量");
+    buffers.push(data);
+  }
+  try {
+    return JSON.parse(Buffer.concat(buffers).toString("utf8"));
+  } catch {
+    throw new RequestError(400, "request_json", "申请内容不是有效 JSON");
+  }
+}
+
 function queryKeys(url: URL, keys: string[]): void {
   for (const key of url.searchParams.keys()) {
     if (!keys.includes(key) || url.searchParams.getAll(key).length !== 1) {
@@ -74,7 +95,34 @@ async function route(
     return;
   }
 
+  if (resource === "requests" && parts.length === 1) {
+    method(request, response, "POST");
+    queryKeys(url, []);
+    send(response, 201, await ledger.requests.create(await body(request)));
+    return;
+  }
+  if (resource === "requests" && parts.length === 2) {
+    method(request, response, "GET");
+    queryKeys(url, []);
+    if (!isId(id)) throw new RequestError(404, "route", "入口不存在");
+    send(response, 200, await ledger.requests.view(id));
+    return;
+  }
+  if (resource === "requests" && parts.length === 3 && digest === "withdraw") {
+    method(request, response, "POST");
+    queryKeys(url, []);
+    if (!isId(id)) throw new RequestError(404, "route", "入口不存在");
+    send(response, 200, await ledger.requests.withdraw(id));
+    return;
+  }
+
   if (!isId(id)) throw new RequestError(404, "route", "入口不存在");
+  if (resource === "shifts" && parts.length === 3 && digest === "requests") {
+    method(request, response, "GET");
+    queryKeys(url, []);
+    send(response, 200, { requests: await ledger.requests.list(id) });
+    return;
+  }
   if (resource === "shifts" && parts.length === 3 && digest === "desk") {
     method(request, response, "GET");
     queryKeys(url, ["contains", "status", "after", "limit"]);

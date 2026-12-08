@@ -27,3 +27,19 @@ npm run inspect -- --source field --file fixtures/field.csv --widths 1,127,4096
 以 POST 返回的来源和 digest 请求 `/imports/{source}/{digest}/rows`。可用 `after` 与 `limit` 续查，再从 `/imports/{source}/{digest}/raw/{index}` 取得该条原始字节。传入 `start` 和 `end` 可检查预期边界。`/verify` 在归档原件完整、登记一致、不同分块复算索引一致时返回通过。
 
 完整交班要求吊装登记、状态观察、对位检查、焊后复核各有一份符合登记的材料，时间严格递增。同一编号不同内容、同一工序多笔不同记录、人工暂扣或顺序错误均需进一步复核。`/desk` 按构件列处理任务，可用 `limit`、`after` 和 `status` 继续查询。
+
+## 定向补证
+
+值班员发出缺项补证后，现场补件会与普通材料一起上传。用 POST 提交 JSON 登记定向补证：
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"shift":"day","component":"A17","stage":"observe","ticket":"T17","note":"缺观察单"}' http://127.0.0.1:4170/requests
+curl http://127.0.0.1:4170/requests/{requestId}
+curl -X POST http://127.0.0.1:4170/requests/{requestId}/withdraw
+curl http://127.0.0.1:4170/shifts/day/requests
+```
+
+`shift`、`component`、`stage` 必填，`ticket`、`note`、`actor` 可选；编号可自带，也可省略由服务生成。只有进入归档且通过来源、工序、角色与人员许可检查的来件才能结清申请。其他班次复用同编号、无授权的记录和来源以外的材料仍可正常查询，但不会误结清。申请范围内只结清一次：`response` 是最早观察的那份补件（同一时刻按材料编号定序），其 `originals` 可回读原字节；其余补件列入 `conflicts` 待人工核查。`received` 始终给出全部相关来件。
+
+申请的开启、结清和撤回逐条持久化在归档目录的 `requests/journal.ndjson`，进程重开后继续可查。损坏的尾段会被丢弃；旧分段重放不会让已结清或已撤回的申请再发生状态变化。上传响应中的 `closures` 表示本次来件结清的申请，与接收结果 `replay` 分开报告。
+

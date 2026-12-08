@@ -57,6 +57,32 @@ try {
   assert.equal(audit.verified,true);
   const work = await (await get("/shifts/day/desk?limit=1")).json();
   assert.equal(work.components.length,1);
+  const ask = await fetch("http://127.0.0.1:"+port+"/requests", {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({shift:"day",component:"C31",stage:"lift",ticket:"T31"}),
+  });
+  assert.equal(ask.status,201);
+  const asked = await ask.json();
+  assert.equal(asked.status,"open");
+  // A directed supplement arrives as its own upload and settles the request.
+  const c31 = Buffer.concat([
+    Buffer.from("evidence,shift,ticket,stage,actor,role,observed_at,finding,note\r\n"),
+    Buffer.from("C31-L,day,T31,lift,lin,recorder,2026-11-30T08:06:00.000Z,clear,补件\r\n"),
+  ]);
+  const settled = await upload("field", c31, 5);
+  assert.equal(settled.body.closures.length, 1);
+  assert.equal(settled.body.closures[0].request, asked.id);
+  assert.equal(settled.body.closures[0].evidenceId, "C31-L");
+  const view = await (await get("/requests/"+asked.id)).json();
+  assert.equal(view.status,"closed");
+  assert.equal(view.response.evidence.id,"C31-L");
+  assert.deepEqual(view.conflicts, []);
+  const listed = await (await get("/shifts/day/requests")).json();
+  assert.deepEqual(listed.requests.map((row:{id:string})=>row.id), [asked.id]);
+  const withdrawn = await fetch("http://127.0.0.1:"+port+"/requests/"+asked.id+"/withdraw", {
+    method:"POST",
+  });
+  assert.equal(withdrawn.status,409);
   const broken = await upload("field",Buffer.concat([field,Buffer.from('"unfinished')]),2);
   assert.equal(broken.body.manifest.status,"quarantined");
   const after = await (await get("/shifts/day")).json();

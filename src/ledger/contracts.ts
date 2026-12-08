@@ -1,5 +1,5 @@
 import type { CsvFault, Span } from "../tabular/csv.js";
-import type { IntakeRecord } from "../register/intake.js";
+import type { IntakeRecord, Reference } from "../register/intake.js";
 
 export interface DocumentId {
   source: string;
@@ -18,6 +18,14 @@ export interface Manifest extends DocumentId {
 export interface ImportResult {
   replay: boolean;
   manifest: Manifest;
+  /** Directed supplement requests settled by this upload, in request-id order. */
+  closures?: RequestClosure[];
+}
+
+export interface RequestClosure {
+  request: string;
+  evidenceId: string;
+  original: Reference;
 }
 
 export interface IndexedHeader {

@@ -7,6 +7,7 @@ import type { Registry, Source } from "../register/registry.js";
 import { CsvParser } from "../tabular/csv.js";
 import type { CsvEvent } from "../tabular/csv.js";
 import { Documents, syncDirectory } from "./documents.js";
+import { RequestBook } from "./requests.js";
 import { LIMITS, RequestError } from "./contracts.js";
 import type { ImportResult, IndexedRow, IntakeLimits, Manifest } from "./contracts.js";
 
@@ -93,6 +94,8 @@ class DocumentIntake {
 
 export class Ledger {
   readonly documents: Documents;
+  readonly requests: RequestBook;
+  private gate: Promise<void> = Promise.resolve();
 
   constructor(
     readonly registry: Registry,
@@ -100,10 +103,15 @@ export class Ledger {
     readonly limits: IntakeLimits = LIMITS,
   ) {
     this.documents = new Documents(root, registry.fingerprint, limits.catalogSize);
+    this.requests = new RequestBook(root, this.documents, registry);
   }
 
   async initialize(): Promise<void> {
     await this.documents.open();
+    await this.requests.open();
+    // Documents published before the request journal knew about them still
+    // have to settle their requests, so reconcile once the archive is open.
+    await this.requests.reconcile();
   }
 
   async ingest(sourceId: string, input: AsyncIterable<Uint8Array>): Promise<ImportResult> {
@@ -131,10 +139,30 @@ export class Ledger {
         await receipt.close();
       }
       await syncDirectory(stage);
-      if (await this.documents.publish(stage, manifest)) return { manifest, replay: false };
-      return { manifest: await this.documents.manifest(manifest), replay: true };
+      const published = await this.documents.publish(stage, manifest);
+      return this.withGate(async () => {
+        const result = published
+          ? { manifest, replay: false }
+          : { manifest: await this.documents.manifest(manifest), replay: true };
+        // Integration point: an indexed document may answer a directed
+        // supplement request. Quarantined documents never do.
+        const closures = await this.requests.settle(result.manifest);
+        return closures.length ? { ...result, closures } : result;
+      });
     } finally {
       await this.documents.discardStage(stage);
+    }
+  }
+
+  private async withGate<T>(operation: () => Promise<T>): Promise<T> {
+    const predecessor = this.gate;
+    let release!: () => void;
+    this.gate = new Promise<void>(resolve => { release = resolve; });
+    await predecessor;
+    try {
+      return await operation();
+    } finally {
+      release();
     }
   }
 }
